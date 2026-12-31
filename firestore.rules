@@ -1,0 +1,346 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isBoundedStringList(lst, maxSize) {
+      return lst is list && lst.size() <= maxSize && (lst.size() == 0 || lst[0] is string);
+    }
+
+    function isBoundedIntList(lst, maxSize) {
+      return lst is list && lst.size() <= maxSize && (lst.size() == 0 || lst[0] is int);
+    }
+
+    function isOptString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isOptInt(data, field, minVal, maxVal) {
+      return !(field in data) || (data[field] is int && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isOptTimestamp(data, field) {
+      return !(field in data) || isValidTimestamp(data[field]);
+    }
+
+    // --- ENTITY VALIDATORS ---
+    function isValidDirectoryProfile(data) {
+      return data.userId is string && isValidId(data.userId) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.handle is string && data.handle.size() >= 2 && data.handle.size() <= 32 &&
+             data.avatarColorHex is string && data.avatarColorHex.matches('^#[0-9A-Fa-f]{6}$') &&
+             data.discoverable is bool &&
+             data.online is bool &&
+             isOptString(data, 'photoUrl', 1000) &&
+             isOptString(data, 'statusText', 160) &&
+             isOptTimestamp(data, 'lastSeen') &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPrivateInfo(data) {
+      return data.userId is string && isValidId(data.userId) &&
+             data.email is string && data.email.size() <= 200 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChat(data) {
+      return data.type in ['direct', 'group'] &&
+             data.title is string && data.title.size() <= 100 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 20 &&
+             data.memberUids[0] is string &&
+             data.memberNames is map && data.memberNames.size() <= 20 &&
+             (!( 'memberPhotos' in data) || (data.memberPhotos is map && data.memberPhotos.size() <= 20)) &&
+             data.lastMessageText is string && data.lastMessageText.size() <= 500 &&
+             data.lastMessageType in ['none', 'text', 'voice', 'image', 'file', 'call'] &&
+             data.lastMessageSenderId is string && data.lastMessageSenderId.size() <= 128 &&
+             data.createdBy is string && isValidId(data.createdBy) &&
+             (!( 'unreadBy' in data) || isBoundedStringList(data.unreadBy, 20)) &&
+             (!( 'typingUids' in data) || isBoundedStringList(data.typingUids, 20)) &&
+             (!( 'pinnedBy' in data) || isBoundedStringList(data.pinnedBy, 20)) &&
+             isValidTimestamp(data.lastMessageAt) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMessage(data) {
+      return data.chatId is string && isValidId(data.chatId) &&
+             data.senderId is string && isValidId(data.senderId) &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 20 &&
+             data.memberUids[0] is string &&
+             data.type in ['text', 'voice', 'image', 'file', 'call'] &&
+             data.text is string && data.text.size() <= 4000 &&
+             isOptString(data, 'replyToId', 128) &&
+             isOptString(data, 'replyToText', 300) &&
+             isOptString(data, 'replyToSender', 80) &&
+             isOptString(data, 'attachmentName', 200) &&
+             isOptString(data, 'attachmentMime', 120) &&
+             isOptInt(data, 'attachmentSize', 0, 5242880) &&
+             isOptInt(data, 'attachmentChunkCount', 0, 12) &&
+             isOptString(data, 'attachmentInlineBase64', 450000) &&
+             isOptInt(data, 'voiceDurationMs', 0, 600000) &&
+             (!( 'voiceWaveform' in data) || isBoundedIntList(data.voiceWaveform, 64)) &&
+             (!( 'callKind' in data) || data.callKind in ['voice', 'video']) &&
+             (!( 'callStatus' in data) || data.callStatus in ['ongoing', 'completed', 'missed', 'declined']) &&
+             isOptInt(data, 'callDurationSec', 0, 86400) &&
+             (!( 'readBy' in data) || isBoundedStringList(data.readBy, 20)) &&
+             (!( 'reactions' in data) || (data.reactions is map && data.reactions.size() <= 20)) &&
+             isOptBool(data, 'edited') &&
+             isOptBool(data, 'deleted') &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChunk(data) {
+      return data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 20 &&
+             data.memberUids[0] is string &&
+             data.senderId is string && isValidId(data.senderId) &&
+             data.index is int && data.index >= 0 && data.index < 12 &&
+             data.data is string && data.data.size() >= 1 && data.data.size() <= 550000 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidCall(data) {
+      return data.callerId is string && isValidId(data.callerId) &&
+             data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 80 &&
+             data.calleeId is string && isValidId(data.calleeId) &&
+             data.calleeName is string && data.calleeName.size() >= 1 && data.calleeName.size() <= 80 &&
+             data.memberUids is list && data.memberUids.size() == 2 &&
+             data.memberUids[0] is string && data.memberUids[1] is string &&
+             data.chatId is string && isValidId(data.chatId) &&
+             data.kind in ['voice', 'video'] &&
+             data.status in ['ringing', 'accepted', 'declined', 'ended', 'missed'] &&
+             isOptString(data, 'sdpOffer', 65000) &&
+             isOptString(data, 'sdpAnswer', 65000) &&
+             isOptBool(data, 'callerMuted') &&
+             isOptBool(data, 'calleeMuted') &&
+             isOptBool(data, 'callerVideoOff') &&
+             isOptBool(data, 'calleeVideoOff') &&
+             isOptInt(data, 'durationSec', 0, 86400) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCandidate(data) {
+      return data.senderId is string && isValidId(data.senderId) &&
+             data.memberUids is list && data.memberUids.size() == 2 &&
+             data.memberUids[0] is string && data.memberUids[1] is string &&
+             data.sdpMid is string && data.sdpMid.size() <= 64 &&
+             data.sdpMLineIndex is int && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 32 &&
+             data.candidate is string && data.candidate.size() >= 1 && data.candidate.size() <= 4000 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // --- 1. PUBLIC NON-PII DIRECTORY ---
+    match /directory/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && resource.data.discoverable == true;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'handle', 'avatarColorHex', 'discoverable', 'online', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'handle', 'avatarColorHex', 'photoUrl', 'statusText', 'discoverable', 'online', 'lastSeen', 'createdAt', 'updatedAt']) &&
+                       isValidDirectoryProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidDirectoryProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'handle', 'avatarColorHex', 'photoUrl', 'statusText', 'discoverable', 'online', 'lastSeen', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // --- 2. PRIVATE PII USER RECORDS ---
+    match /users/{userId}/private/{docId} {
+      allow get, list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(docId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'email', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'email', 'createdAt', 'updatedAt']) &&
+                       isValidPrivateInfo(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(docId) &&
+                       isValidPrivateInfo(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(docId);
+    }
+
+    // --- 3. CHAT THREADS ---
+    match /chats/{chatId} {
+      allow get: if isSignedIn() && isValidId(chatId) && request.auth.uid in resource.data.memberUids;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(chatId) &&
+                       incoming().createdBy == request.auth.uid &&
+                       request.auth.uid in incoming().memberUids &&
+                       incoming().keys().hasAll(['type', 'title', 'memberUids', 'memberNames', 'lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'createdBy', 'lastMessageAt', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['type', 'title', 'memberUids', 'memberNames', 'memberPhotos', 'lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageAt', 'unreadBy', 'typingUids', 'pinnedBy', 'createdBy', 'createdAt', 'updatedAt']) &&
+                       isValidChat(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(chatId) &&
+                       isValidChat(incoming()) &&
+                       request.auth.uid in existing().memberUids &&
+                       incoming().createdBy == existing().createdBy &&
+                       incoming().type == existing().type &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageAt', 'unreadBy', 'typingUids', 'pinnedBy', 'updatedAt']) &&
+                          incoming().memberUids == existing().memberUids) ||
+                         (existing().createdBy == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'memberUids', 'memberNames', 'memberPhotos', 'lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageAt', 'unreadBy', 'typingUids', 'pinnedBy', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(chatId) && existing().createdBy == request.auth.uid;
+
+      // --- 4. MESSAGES SUBCOLLECTION (DENORMALIZED memberUids) ---
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && request.auth.uid in resource.data.memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(chatId) &&
+                         isValidId(messageId) &&
+                         isValidMessage(incoming()) &&
+                         incoming().chatId == chatId &&
+                         incoming().senderId == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll(['chatId', 'senderId', 'senderName', 'memberUids', 'type', 'text', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['chatId', 'senderId', 'senderName', 'memberUids', 'type', 'text', 'replyToId', 'replyToText', 'replyToSender', 'attachmentName', 'attachmentMime', 'attachmentSize', 'attachmentChunkCount', 'attachmentInlineBase64', 'voiceDurationMs', 'voiceWaveform', 'callKind', 'callStatus', 'callDurationSec', 'readBy', 'reactions', 'edited', 'deleted', 'createdAt', 'updatedAt']) &&
+                         request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.memberUids &&
+                         incoming().memberUids == get(/databases/$(database)/documents/chats/$(chatId)).data.memberUids;
+
+        allow update: if isSignedIn() &&
+                         isValidId(chatId) &&
+                         isValidId(messageId) &&
+                         isValidMessage(incoming()) &&
+                         request.auth.uid in existing().memberUids &&
+                         incoming().chatId == existing().chatId &&
+                         incoming().senderId == existing().senderId &&
+                         incoming().memberUids == existing().memberUids &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['readBy', 'reactions', 'updatedAt']) ||
+                           (existing().senderId == request.auth.uid &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'deleted', 'readBy', 'reactions', 'callStatus', 'callDurationSec', 'updatedAt']))
+                         );
+
+        allow delete: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && existing().senderId == request.auth.uid;
+
+        // --- 5. BINARY CHUNKS SUBCOLLECTION ---
+        match /chunks/{chunkId} {
+          allow get: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && isValidId(chunkId) && request.auth.uid in resource.data.memberUids;
+          allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+          allow create: if isSignedIn() &&
+                           isValidId(chatId) &&
+                           isValidId(messageId) &&
+                           isValidId(chunkId) &&
+                           isValidChunk(incoming()) &&
+                           incoming().senderId == request.auth.uid &&
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().keys().hasAll(['memberUids', 'senderId', 'index', 'data', 'createdAt']) &&
+                           incoming().keys().hasOnly(['memberUids', 'senderId', 'index', 'data', 'createdAt']) &&
+                           request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.memberUids;
+
+          allow delete: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && isValidId(chunkId) && existing().senderId == request.auth.uid;
+        }
+      }
+    }
+
+    // --- 6. VOICE & VIDEO CALL SIGNALING ---
+    match /calls/{callId} {
+      allow get: if isSignedIn() && isValidId(callId) && request.auth.uid in resource.data.memberUids;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(callId) &&
+                       isValidCall(incoming()) &&
+                       incoming().callerId == request.auth.uid &&
+                       request.auth.uid in incoming().memberUids &&
+                       incoming().calleeId in incoming().memberUids &&
+                       incoming().status == 'ringing' &&
+                       incoming().keys().hasAll(['callerId', 'callerName', 'calleeId', 'calleeName', 'memberUids', 'chatId', 'kind', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['callerId', 'callerName', 'calleeId', 'calleeName', 'memberUids', 'chatId', 'kind', 'status', 'sdpOffer', 'sdpAnswer', 'callerMuted', 'calleeMuted', 'callerVideoOff', 'calleeVideoOff', 'durationSec', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() &&
+                       isValidId(callId) &&
+                       isValidCall(incoming()) &&
+                       request.auth.uid in existing().memberUids &&
+                       existing().status in ['ringing', 'accepted'] &&
+                       incoming().callerId == existing().callerId &&
+                       incoming().calleeId == existing().calleeId &&
+                       incoming().memberUids == existing().memberUids &&
+                       incoming().chatId == existing().chatId &&
+                       incoming().kind == existing().kind &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'sdpOffer', 'sdpAnswer', 'callerMuted', 'calleeMuted', 'callerVideoOff', 'calleeVideoOff', 'durationSec', 'updatedAt']);
+
+      allow delete: if false;
+
+      // --- 7. WEBRTC ICE CANDIDATES ---
+      match /candidates/{candidateId} {
+        allow get: if isSignedIn() && isValidId(callId) && isValidId(candidateId) && request.auth.uid in resource.data.memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(callId) &&
+                         isValidId(candidateId) &&
+                         isValidCandidate(incoming()) &&
+                         incoming().senderId == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll(['senderId', 'memberUids', 'sdpMid', 'sdpMLineIndex', 'candidate', 'createdAt']) &&
+                         incoming().keys().hasOnly(['senderId', 'memberUids', 'sdpMid', 'sdpMLineIndex', 'candidate', 'createdAt']) &&
+                         request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.memberUids;
+
+        allow delete: if isSignedIn() && isValidId(callId) && isValidId(candidateId) && existing().senderId == request.auth.uid;
+      }
+    }
+  }
+}
